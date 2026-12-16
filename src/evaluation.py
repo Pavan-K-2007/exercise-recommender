@@ -17,24 +17,38 @@ from .safety_filter import filter_exercises, violations
 from .synthetic_users import generate as generate_users
 
 
+def _latent_preferred_type(profile: UserProfile) -> str:
+    """Deterministic unobserved modality preference per simulated user (PRD 8.2).
+
+    Simulates individual taste over exercise_type (e.g., preferring cardio vs.
+    mobility vs. strength) that is NOT explicitly entered in the 6-field profile,
+    reducing evaluation circularity with the content scorer and testing whether
+    contextual feedback adaptation discovers user preferences.
+    """
+    idx = (profile.age * 7 + int(round(profile.bmi * 10)) * 3) % len(C.EXERCISE_TYPES)
+    return C.EXERCISE_TYPES[idx]
+
+
 def synthetic_relevance(profile: UserProfile, exercise: Exercise) -> float:
     """Documented synthetic relevance function for offline evaluation (PRD 8.2).
 
-    Note on circularity: offline synthetic relevance relies on goal alignment (+0.6)
-    and difficulty calibration (+0.4), which overlaps with the content scorer's
-    features. Disclosed in the Evaluation UI per PRD 8.2.
+    Combines observable alignment (goal +0.45, difficulty +0.25) with an
+    unobserved user-specific modality preference (+0.30) so static cold-start
+    scoring cannot trivially achieve 1.0 without feedback adaptation.
     """
     rel = 0.0
     if profile.goal in exercise.goal_tags:
-        rel += 0.6
+        rel += 0.45
     diff_idx_ex = C.FITNESS_LEVELS.index(exercise.difficulty)
     diff_idx_usr = C.FITNESS_LEVELS.index(profile.fitness_level)
     gap = abs(diff_idx_ex - diff_idx_usr)
     if gap == 0:
-        rel += 0.4
+        rel += 0.25
     elif gap == 1:
-        rel += 0.2
-    return rel
+        rel += 0.10
+    if exercise.exercise_type == _latent_preferred_type(profile):
+        rel += 0.30
+    return round(rel, 4)
 
 
 @dataclass

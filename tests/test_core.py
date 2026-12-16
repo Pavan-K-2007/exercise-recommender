@@ -245,3 +245,33 @@ def test_persistence_roundtrip(tmp_path):
 
     clear_local_state(bandit_path=b_path, feedback_path=f_path)
     assert not b_path.exists() and not f_path.exists()
+
+
+def test_weekly_planner_schedule_and_safety():
+    from src.weekly_planner import generate_weekly_plan, weekly_plan_to_dataframe
+    p = make_profile(prof(goal="strength", fitness_level="intermediate", equipment=["bodyweight", "dumbbells"], restrictions=["knee"]))
+    cat = load_catalogue()
+    eligible, _ = S.filter_exercises(p, cat)
+    ranked = [(e, content_score(p, e)[0]) for e in eligible]
+    ranked.sort(key=lambda t: (-t[1], t[0].exercise_id))
+
+    plan = generate_weekly_plan(p, ranked, days_per_week=4, session_minutes=30)
+    assert len(plan) == 7
+    active_days = [d for d in plan if not d.is_rest_day]
+    rest_days = [d for d in plan if d.is_rest_day]
+    assert len(active_days) == 4 and len(rest_days) == 3
+
+    all_scheduled = [item.exercise for d in active_days for item in d.items]
+    assert len(all_scheduled) > 0
+    # Verify hard safety invariant across entire week
+    S.assert_no_violations(p, all_scheduled)
+    assert all("knee" not in e.contraindication_tags for e in all_scheduled)
+
+    df_plan = weekly_plan_to_dataframe(plan)
+    assert len(df_plan) >= 7
+    assert set(["day", "session_type", "focus", "exercise_name", "prescription"]).issubset(df_plan.columns)
+
+    # Attempting to pass an unsafe candidate into weekly planner must raise AssertionError
+    unsafe_ex = ex("BAD", tags=("knee",))
+    with pytest.raises(AssertionError):
+        generate_weekly_plan(p, [(unsafe_ex, 1.0)], days_per_week=3)

@@ -15,8 +15,10 @@ The system implements the full hybrid pipeline defined in the Project Requiremen
 3. **Hard Rule-Based Safety Gate**: Hard eligibility filter running strictly *before* scoring and re-ranking. Excludes exercises requiring unavailable equipment or conflicting with stated injury restrictions (`src/safety_filter.py`).
 4. **Content-Based Scoring**: Transparent baseline scoring combining goal alignment and fitness level calibration (`src/content_ranker.py`).
 5. **Adaptive Contextual LinUCB Bandit**: Re-ranks candidates from feedback events (Completed $+1.0$, Like $+0.5$, Skip $-0.25$) without ever violating hard safety constraints (`src/linucb.py`).
-6. **Evidence-Grounded Explanations**: Plain-language explanations citing specific profile features, safety clearances, and adaptation signals (`src/explanations.py`).
-7. **Evaluation & Ablation Benchmarks**: Evaluation against Random and Popularity baselines with Precision@K, NDCG@K, Constraint-Violation Rate, and Cumulative Reward trajectories (`src/evaluation.py`).
+6. **Automated 7-Day Weekly Workout Split Planner**: Distributes ranked eligible exercises across user-selected training days ($2\text{--}6$ days/week) and active recovery days with goal-specific split themes, muscle-overlap balancing, and level-calibrated sets/reps (`src/weekly_planner.py`).
+7. **Evidence-Grounded Explanations**: Plain-language explanations citing specific profile features, safety clearances, and adaptation signals (`src/explanations.py`).
+8. **Evaluation & Ablation Benchmarks**: Multi-seed evaluation against Random and Popularity baselines plus `No Clustering` and `No Adaptation` ablations across Precision@K, NDCG@K, Constraint-Violation Rate, and Cumulative Reward (`src/evaluation.py`).
+9. **Research Paper & RVCE Project Report**: Complete IEEE conference manuscript (`.tex`, `.docx`, `.md`) and 12-section project report (`docs/`).
 
 ---
 
