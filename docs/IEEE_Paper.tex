@@ -39,131 +39,157 @@ pavank.ec25@rvce.edu.in}
 \maketitle
 
 \begin{abstract}
-Generic workout plans overlook individual differences in fitness level, goals, available equipment and injury history, which can reduce adherence and increase the risk of injury. Existing personalised recommenders based on collaborative filtering or deep learning typically need large interaction histories and offer little explanation for their suggestions, which limits their usefulness for new users and in health settings. This paper presents a lightweight, reproducible hybrid pipeline that recommends exercises tailored to the individual, constructs balanced weekly workout schedules, and adapts rankings online from explicit user feedback. A structured 32-exercise catalogue, described by muscle group, equipment, difficulty, exercise type and reviewed contraindication metadata, is paired with a simulated population of 500 users characterised by age, body mass index (BMI), goal, fitness level, equipment access and injury constraints to address the cold-start problem. K-means clustering, with cluster count selected via silhouette analysis ($K=2$, score $0.1246$) and projected through principal component analysis (PCA), groups users into interpretable personas. A mandatory rule-based safety filter removes infeasible or contraindicated exercises prior to ranking, guaranteeing zero hard-constraint violations. Eligible exercises are scored using a transparent content prior and dynamically re-ranked via a contextual multi-armed bandit (LinUCB) updated from completion ($+1.0$), like ($+0.5$) and skip ($-0.25$) signals, while an automated scheduler distributes top candidates across a 7-day split with grounded plain-language explanations. Multi-seed evaluation ($5$ seeds, $30$ held-out test profiles, $10$ rounds) demonstrates a $0.000$ constraint-violation rate across all methods, Precision@5 of $0.879 \pm 0.023$, NDCG@5 of $0.943 \pm 0.005$, and an $8.1\%$ cumulative reward improvement ($6.27 \pm 0.42$ vs.\ $5.80 \pm 0.39$) over non-adaptive ranking when discovering unobserved user modality preferences.
+Static workout routines rarely match an individual's actual conditioning, training objective, home equipment, or joint injury history. When beginners follow generic templates, missing gear creates immediate friction and poorly matched loads raise the chance of musculoskeletal strain. Standard collaborative filtering and deep neural recommenders struggle in this setting for two practical reasons: they need dense historical logs before making sensible day-one choices, and they give almost no plain-language rationale for why a specific movement appears on screen. In this paper, we build and test a reproducible, lightweight hybrid pipeline that generates tailored exercise rankings and structured seven-day workout schedules while adapting online from direct user feedback. We pair a curated 32-exercise catalogue---tagged with target muscles, required gear, ordinal difficulty, movement modality, and reviewed joint contraindications---with a seeded synthetic cohort of 500 user profiles encoding age, body mass index (BMI), goal, conditioning tier, equipment inventory, and body-area restrictions. Standardised profile vectors are partitioned via K-means clustering, where silhouette validation selects $K^* = 2$ ($0.1246$) and two-dimensional principal component analysis (PCA) provides visual cohort inspection. Before any utility calculation runs, a fail-closed rule gate strips out movements that demand unavailable gear or conflict with stated joint restrictions. Surviving candidates receive a deterministic content prior and are re-ordered by a 28-dimensional shared-parameter linear upper confidence bound (LinUCB) contextual bandit driven by completion ($+1.0$), like ($+0.5$), and skip ($-0.25$) events. Across five independent random seeds ($30$ held-out test users over $10$ rounds per seed), every tested policy recorded a $0.000$ constraint-violation rate. Our full hybrid model reached $0.879 \pm 0.023$ Precision@5, $0.943 \pm 0.005$ NDCG@5, and $6.27 \pm 0.42$ cumulative ten-round reward---beating static non-adaptive scoring ($5.80 \pm 0.39$) by $8.1\%$ (and up to $11.9\%$ at $\alpha = 0.25$) as the bandit uncovers latent modality preferences. The full prototype runs locally as an open-source Streamlit web application backed by 30 automated verification tests.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Exercise recommendation, personalised fitness, machine learning, K-means clustering, contextual bandit, LinUCB, explainable AI, cold-start problem.
+Exercise recommendation, personalised fitness, machine learning, K-means clustering, contextual multi-armed bandit, LinUCB, explainable AI, cold-start problem.
 \end{IEEEkeywords}
 
 \section{Introduction}
-Regular physical exercise is widely recognised as a cornerstone of preventive health, metabolic regulation, and musculoskeletal resilience. Despite abundant access to digital workout libraries and mobile fitness applications, long-term adherence among self-guided exercisers remains low. A primary contributor to dropout and preventable musculoskeletal strain is the mismatch between generic, one-size-fits-all workout templates and an individual's conditioning level, specific training objective, equipment availability, and joint-level movement restrictions \cite{acsm2021}.
+Public health agencies recommend at least 150 to 300 minutes of moderate aerobic activity alongside two or more muscle-strengthening sessions per week for adults \cite{bull2020who, acsm2021}. Meeting those targets without coaching is harder than it looks. Most free fitness apps hand out pre-written splits or fixed video playlists that assume access to a commercial gym and four uninjured limbs. A student training in a hostel room with one pair of dumbbells and a sensitive knee cannot execute barbell back squats or high-impact plyometrics, yet static plans routinely prescribe both.
 
-Algorithmic recommender systems offer a promising mechanism to bridge this personalisation gap. However, standard recommender paradigms developed for e-commerce and media streaming exhibit three structural weaknesses when transferred directly to physical exercise guidance:
+When self-guided users hit movements they cannot perform safely or practically, adherence drops fast. In sports-science practice, coaches avoid this trap by screening constraints first---ruling out contraindicated joint loads and unavailable apparatus---before picking volume, intensity, and modality \cite{acsm2021}. Translating that two-step logic into an automated recommender exposes clear blind spots in mainstream machine-learning pipelines.
+
+Matrix-factorisation and deep neural collaborative filtering models dominate media and retail recommendation because millions of clicks are available to learn latent embeddings \cite{ricci2015, he2017ncf}. Physical exercise looks very different on day one. A newly registered user brings zero workout logs. Asking them to complete twenty random trial sessions so a latent vector can converge is neither practical nor safe. Worse still, standard dot-product scoring treats every attribute as a soft trade-off: if an exercise carries a high global popularity weight, a purely statistical ranker can push it into the top five slots despite a missing pull-up bar or a flagged lower-back restriction \cite{burke2002}.
+
+Opacity creates a third barrier. Telling a user that an exercise scored $0.89$ under a hidden layer offers no actionable reassurance \cite{zhang2020explainable}. Users and evaluators want direct, checkable answers: \textit{Does this match my endurance goal? Does it avoid loading my wrist? Why did my Tuesday schedule swap out overhead presses after yesterday's feedback?}
+
+We designed \textbf{FitGuide ML} to answer those questions inside a small, auditable codebase that runs on ordinary laptop hardware without cloud inference or proprietary health databases. Rather than treating clustering, rule checks, content scoring, and online learning as competing methods, we wire them together so each stage handles only what it can justify mathematically:
 \begin{enumerate}
-    \item \textit{Severe Cold-Start Dependency:} Collaborative filtering and deep sequential models require dense user--item interaction logs before producing reliable suggestions \cite{ricci2015}. New users entering a fitness application have zero historical logs, yet require sensible guidance immediately on day one.
-    \item \textit{Softening of Hard Safety Constraints:} Latent-factor and neural scoring models typically fuse all features into a single scalar utility. Consequently, high predicted preference can inadvertently override missing equipment or physical contraindications unless explicit hard gating is enforced \cite{burke2002}.
-    \item \textit{Opacity and Lack of Adaptation:} Black-box rankings rarely explain \textit{why} an exercise was chosen or how a user's feedback (e.g., skipping an uncomfortable movement or completing a preferred modality) reshapes subsequent sessions \cite{zhang2020explainable}.
+    \item \textbf{Fail-Closed Pre-Scoring Gate:} Hard equipment and body-area rules execute strictly prior to utility scoring, backed by a post-ranking assertion check on both single-session lists and full weekly schedules. Unreviewed rows or missing contraindication tags default to immediate exclusion.
+    \item \textbf{Seeded Cold-Start Cohort Profiling:} To bootstrap demographic context without scraping private medical data, we generate 500 synthetic profiles from documented conditional distributions, fit a standardised K-means model selected by silhouette width, and project cohorts into 2D PCA space so users can see where their profile sits.
+    \item \textbf{Prior-Guided Contextual LinUCB Adaptation:} We warm-start a shared-parameter 28-dimensional LinUCB bandit \cite{li2010contextual} using an asymmetric content score. New users get sensible, goal-aligned suggestions on round one, while online ridge-regression updates adapt rankings within two to three rounds as completion, like, and skip signals arrive.
+    \item \textbf{Constraint-Aware Seven-Day Split Generation:} Because single ranked lists still leave users guessing how to structure a week, an automated weekly scheduler distributes top candidates across two to six training days and active recovery days, penalising consecutive-day muscle overlap and attaching level-appropriate sets, reps, and plain-language explanations.
 \end{enumerate}
-
-To address these limitations without relying on opaque deep architectures or proprietary clinical datasets, we design and evaluate a transparent, modular hybrid exercise recommendation and weekly planning system delivered as an open-source Streamlit web application. Our contributions are fourfold:
-\begin{itemize}
-    \item \textbf{Safety-First Hybrid Architecture:} We enforce a strict two-stage safety invariant---a conservative allow-list rule gate prior to scoring and a post-ranking assertion check---ensuring infeasible or contraindicated movements can never be surfaced by downstream exploration.
-    \item \textbf{Cold-Start Persona Discovery:} We combine a seeded, reproducible synthetic user population ($N=500$) with standardized feature encoding, silhouette-selected K-means clustering, and 2D PCA projection to situate new profiles within interpretable cohorts.
-    \item \textbf{Contextual Bandit Adaptation \& Weekly Planning:} We couple a deterministic content prior with a shared-parameter contextual LinUCB bandit \cite{li2010contextual} driven by completion, like, and skip rewards, and extend single-item ranking into a balanced 7-day workout split generator.
-    \item \textbf{Reproducible Multi-Seed & Ablation Evaluation:} We evaluate Precision@5, NDCG@5, constraint-violation rate, and 10-round cumulative reward across five random seeds against Random and Popularity baselines, isolating clustering and online adaptation via controlled ablations.
-\end{itemize}
 
 \section{Related Work}
-\subsection{Fitness and Health Recommender Systems}
-Health and fitness recommenders span wearable-driven activity prompts, running pace planners, and workout routine generators \cite{schafer2017health, smyth2021fitness}. Purely knowledge-based systems encode expert heuristics safely but remain static once deployed, failing to adapt when two users with identical demographic profiles exhibit divergent preferences for cardio versus resistance or mobility modalities. Conversely, matrix-factorisation and deep neural recommenders capture fine-grained collaborative patterns at scale \cite{he2017ncf} but struggle in cold-start regimes and provide limited auditability when an unsuitable movement is suggested.
+\subsection{Health and Exercise Recommender Architectures}
+Research on digital exercise guidance spans mobile step-count prompts, marathon pacing tools, and resistance-training planners \cite{schafer2017health, smyth2021fitness}. Early expert systems encoded coaching rules as deterministic decision trees. While deterministic trees respect hard constraints cleanly, they freeze behaviour: two beginners with identical age, BMI, and equipment receive the exact same routine forever, even if one consistently skips floor core drills and completes standing mobility work.
 
-\subsection{Hybrid Cold-Start Mitigation and User Clustering}
-Hybrid recommenders combine content-based filtering with demographic or cluster-level priors to stabilise early predictions \cite{burke2002}. Unsupervised partitioning via K-means over demographic and behavioural attributes has been widely used to construct interpretable user personas, with internal cluster validity assessed via the silhouette coefficient \cite{rousseeuw1987silhouettes}. Dimensionality reduction through PCA further enables visual inspection of cohort boundaries without altering the underlying clustering space.
+At the opposite extreme, He et al.\ \cite{he2017ncf} replaced inner products with multi-layer perceptrons in Neural Collaborative Filtering (NCF) to capture nonlinear user--item interactions. Subsequent fitness studies adapted sequential autoencoders to wearable heart-rate logs. Those architectures work well when hundreds of workouts per athlete exist, as in Smyth et al.'s marathon pacing datasets \cite{smyth2021fitness}, but they degrade sharply under cold start and provide no native guarantee that physical contraindications remain inviolable during exploration.
 
-\subsection{Contextual Multi-Armed Bandits and Explainability}
-Sequential personalisation under partial feedback naturally motivates contextual multi-armed bandits, which balance exploitation of high-utility items with principled uncertainty exploration. Li et al.\ \cite{li2010contextual} introduced LinUCB, modelling expected arm payoff as a linear function of user--item context with closed-form ridge-regression updates and upper confidence bounds. In safety-critical domains, constrained bandit formulations restrict the action set at each round to feasible arms certified by domain rules \cite{amani2019safety}. Complementing safe exploration, template-grounded explainable recommendation \cite{zhang2020explainable} traces each suggestion directly to verifiable feature matches rather than post-hoc approximations, fostering user trust and clear boundary disclosure.
+\subsection{Hybrid Cold-Start Strategies and Unsupervised Personas}
+Burke's taxonomy of hybrid recommenders \cite{burke2002} showed that cascading knowledge-based filters ahead of content and collaborative rankers resolves cold-start sparsity without sacrificing domain rules. Within cold-start demographic modelling, K-means remains a practical tool for grouping tabular user attributes into human-readable personas. Selecting cluster count $K$ requires an internal validity index; Rousseeuw's silhouette width \cite{rousseeuw1987silhouettes} compares intra-cluster cohesion against nearest-neighbour separation without requiring ground-truth class labels. Paired with linear PCA projections, K-means lets evaluators inspect whether discovered cohorts reflect sensible demographic splits rather than arbitrary Voronoi artefacts \cite{pedregosa2011sklearn}.
 
-\section{Proposed Methodology}
-Fig.~\ref{fig:pipeline} summarises the logical flow of the proposed system. Given a validated user profile $u$ and curated exercise catalogue $\mathcal{E}$, the pipeline executes five sequential stages: (1) K-means persona assignment, (2) hard rule-based safety and equipment filtering, (3) weighted content scoring, (4) LinUCB contextual re-ranking, and (5) grounded explanation and 7-day weekly split generation.
+\subsection{Safe Contextual Bandits and Verifiable Explanations}
+Sequential recommendation with partial feedback---where rewards are observed only for items the user actually tries---is naturally framed as a multi-armed bandit problem \cite{auer2002finite, lattimore2020bandit}. Auer et al.\ \cite{auer2002finite} established logarithmic regret bounds for confidence-bound exploration (UCB1) over independent arms. Li et al.\ \cite{li2010contextual} and Chu et al.\ \cite{chu2011contextual} extended upper confidence bounds to linear contextual payoffs (LinUCB), sharing a parameter vector across arms so feedback on one item immediately informs predictions on unseen items sharing contextual features.
 
-\subsection{Structured Data Representation}
-Each user profile is represented as a validated tuple
+Unconstrained bandit exploration is risky in physical wellness if optimism bonuses ($\alpha \sqrt{x^\top A^{-1} x}$) push untested, potentially harmful actions above safe ones. Safe linear bandit formulations such as Amani et al.\ \cite{amani2019safety} handle uncertain continuous constraints analytically, whereas in structured catalogue domains with reviewed discrete tags, pre-filtering the feasible arm set at every round $\mathcal{A}_t \subseteq \mathcal{E}_{\text{elig}}(u)$ guarantees zero constraint violations deterministically regardless of $\alpha$. On the user-interface side, Zhang and Chen \cite{zhang2020explainable} contrast post-hoc black-box approximations against intrinsic template explanations grounded directly in structured item attributes and logged model updates. We adopt intrinsic grounding so that no explanation ever fabricates an unverified clinical claim.
+
+\section{Proposed System and Methodology}
+
+\begin{figure*}[t]
+\centerline{\includegraphics[width=0.92\textwidth]{figures/fig0_architecture.png}}
+\caption{End-to-end architecture of the proposed hybrid exercise recommender and seven-day weekly workout planner.}
+\label{fig:arch}
+\end{figure*}
+
+Fig.~\ref{fig:arch} shows the five-stage software pipeline implemented in Python. User inputs never flow directly into the bandit; every candidate path passes through schema validation and the fail-closed safety filter first.
+
+\subsection{Formal Schemas for Profiles and the Exercise Catalogue}
+We represent an incoming user session as a six-element validated tuple:
 \begin{equation}
-    u = (\text{age}, \text{bmi}, g_u, \ell_u, E_u, R_u),
+    u = (\text{age}_u,\; \text{bmi}_u,\; g_u,\; \ell_u,\; E_u,\; R_u).
 \end{equation}
-where $\text{age} \in [14, 90]$, $\text{bmi} \in [12.0, 60.0]$, primary goal $g_u \in \mathcal{G}$ (\textit{strength, muscle\_gain, endurance, flexibility\_mobility, general\_fitness}), ordinal fitness level $\ell_u \in \mathcal{L} = (\text{beginner}, \text{intermediate}, \text{advanced})$, available equipment set $E_u \subseteq \mathcal{Q}$ (with \textit{bodyweight} implicitly available), and stated body-area restrictions $R_u \subseteq \mathcal{R}$ (\textit{knee, shoulder, lower\_back, wrist, ankle, neck, hip, elbow}, plus \textit{none} or \textit{prefer\_not\_to\_say}).
+Validation enforces integer bounds $\text{age}_u \in [14, 90]$ and floating-point bounds $\text{bmi}_u \in [12.0, 60.0]$ (entered directly or calculated from height and mass). Categorical fields belong to fixed controlled vocabularies: primary goal $g_u \in \mathcal{G}$ (\texttt{strength}, \texttt{muscle\_gain}, \texttt{endurance}, \texttt{flexibility\_mobility}, \texttt{general\_fitness}); ordinal conditioning tier $\ell_u \in \mathcal{L} = (\texttt{beginner}, \texttt{intermediate}, \texttt{advanced})$ mapped to $\{0, 1, 2\}$; equipment inventory $E_u \subseteq \mathcal{Q}$ across eight apparatus labels (with \texttt{bodyweight} unioned automatically); and anatomical restrictions $R_u \subseteq \mathcal{R}$ across eight joint tags (\texttt{knee}, \texttt{shoulder}, \texttt{lower\_back}, \texttt{wrist}, \texttt{ankle}, \texttt{neck}, \texttt{hip}, \texttt{elbow}) plus control tokens \texttt{none} and \texttt{prefer\_not\_to\_say}.
 
-Each catalogue item $e \in \mathcal{E}$ ($|\mathcal{E}| = 32$) stores unique identifier, display name, target muscle groups $M_e$, required equipment $Q_e \subseteq \mathcal{Q}$, difficulty $d_e \in \mathcal{L}$, modality $t_e \in \mathcal{T}$ (\textit{strength, cardio, mobility, flexibility, balance}), supported goals $G_e \subseteq \mathcal{G}$, reviewed contraindication tags $C_e$, execution cues, and review status $s_e$.
+Each catalogue item $e \in \mathcal{E}$ ($|\mathcal{E}| = 32$) is loaded from an RFC-4180 quoted CSV schema with strict startup checks verifying unique IDs, target muscle groups $M_e$, required equipment $Q_e$, difficulty $d_e \in \mathcal{L}$, modality $t_e \in \mathcal{T}$, goal tags $G_e$, reviewed contraindication tags $C_e$, execution cues, and review status $s_e$. Table~\ref{tab:cat} summarises the 32-item catalogue breakdown. Seven exercises carry the explicit reviewed marker \texttt{none}, whereas an empty tag string triggers immediate exclusion.
 
-\subsection{Simulated Population and K-Means Persona Clustering}
-To overcome cold start without relying on private health records, a seeded generator synthesises $N=500$ profiles using documented conditional distributions linking conditioning level to goal probabilities, equipment ownership rates, and restriction prevalence ($25\%$). Continuous features (\textit{age, bmi}) are standardised to zero mean and unit variance, while categorical fields ($g_u, \ell_u$) and equipment multi-hot indicators are concatenated into a preprocessing matrix $X \in \mathbb{R}^{N \times 18}$.
+\begin{table}[htbp]
+\caption{Curated 32-Exercise Catalogue Composition}
+\begin{center}
+\begin{tabular}{p{2.3cm}p{5.7cm}}
+\toprule
+\textbf{Attribute} & \textbf{Category Distribution (Count)} \\
+\midrule
+Modality ($t_e$) & Strength (19), Cardio (6), Mobility (3), Flexibility (2), Balance (2) \\
+Difficulty ($d_e$) & Beginner (19), Intermediate (8), Advanced (5) \\
+Contraindication Tags ($C_e$) & Shoulder (9), Knee (8), Wrist (8), Lower Back (8), Explicit \texttt{none} (7), Hip (5), Ankle (5), Elbow (3), Neck (1) \\
+\bottomrule
+\end{tabular}
+\label{tab:cat}
+\end{center}
+\end{table}
 
-K-means clustering is evaluated across candidate counts $K \in \{2, \dots, 8\}$, selecting $K^*$ to maximise the mean silhouette coefficient \cite{rousseeuw1987silhouettes}:
+\subsection{Seeded Synthetic Population and K-Means Persona Discovery}
+To model cold-start cohorts reproducibly without private health records, a seeded generator (\texttt{seed=42}, $N = 500$) draws conditioning tiers with probabilities $(0.40, 0.40, 0.20)$, then conditions goal multinomials and per-item equipment ownership rates ($0.15, 0.40, 0.65$) on that tier. Ages follow a clipped $\mathcal{N}(30, 10^2)$ distribution (realised sample mean $29.25 \pm 9.35$ yr) and BMI follows $\mathcal{N}(24.5, 4.0^2)$ (realised mean $24.26 \pm 3.87\text{ kg/m}^2$), while $27.4\%$ of generated users carry one or two joint restriction tags.
+
+Preprocessing maps each profile into an 18-dimensional vector via z-score scaling on $(\text{age}, \text{bmi})$, one-hot encoding over $\mathcal{G}$ and $\mathcal{L}$, and multi-hot encoding over $\mathcal{Q}$ \cite{pedregosa2011sklearn}. Joint tags $R_u$ are excluded from clustering features so restrictions operate strictly as safety gates rather than grouping users by injury status. K-means (\texttt{n\_init=10}) searches $K \in \{2, \dots, 8\}$ to maximise mean silhouette width \cite{rousseeuw1987silhouettes}:
 \begin{equation}
-    K^* = \arg\max_{K \in \{2,\dots,8\}} \frac{1}{N} \sum_{i=1}^{N} \frac{b(i) - a(i)}{\max\{a(i), b(i)\}},
+    K^* = \arg\max_{K \in \{2,\dots,8\}} \frac{1}{N}\sum_{i=1}^{N} \frac{b(i) - a(i)}{\max\{a(i),\, b(i)\}}.
 \end{equation}
-where $a(i)$ is mean intra-cluster Euclidean distance and $b(i)$ is mean distance to the nearest neighbouring cluster. Each cluster $c \in \{0,\dots,K^*-1\}$ is summarised by its modal goal $\hat{g}_c$ and modal level $\hat{\ell}_c$ into a non-stigmatising persona cohort. PCA projects $X$ onto two orthogonal axes strictly for visual inspection.
+Two-dimensional PCA projects the fitted $500 \times 18$ matrix strictly for visual cohort overlays.
 
-\subsection{Mandatory Rule-Based Safety and Feasibility Gate}
-Before any scoring occurs, the safety gate partitions $\mathcal{E}$ into eligible candidates $\mathcal{E}_{\text{elig}}(u)$ and logged exclusions. An exercise $e$ is admitted to $\mathcal{E}_{\text{elig}}(u)$ if and only if all four conditions hold:
-\begin{enumerate}
-    \item \textit{Review Allow-List:} $s_e = \texttt{reviewed}$ and $C_e \neq \emptyset$ (exercises with no restrictions must carry the explicit marker $\texttt{none}$).
-    \item \textit{Equipment Feasibility:} $Q_e \subseteq E_u \cup \{\texttt{bodyweight}\}$.
-    \item \textit{Contraindication Clearance:} $(C_e \setminus \{\texttt{none}\}) \cap R_u = \emptyset$.
-    \item \textit{Conservative Uncertainty Handling:} If $\texttt{prefer\_not\_to\_say} \in R_u$, then $C_e = \{\texttt{none}\}$.
-\end{enumerate}
-Every rejected item is logged with a machine-readable reason code (\texttt{NOT\_REVIEWED}, \texttt{SAFETY\_METADATA\_MISSING}, \texttt{EQUIPMENT\_UNAVAILABLE}, \texttt{CONTRAINDICATION\_CONFLICT}, or \texttt{UNCERTAIN\_RESTRICTION}). An assertion invariant re-verifies final outputs after bandit ranking and weekly scheduling.
-
-\subsection{Content-Based Cold-Start Prior}
-For each $e \in \mathcal{E}_{\text{elig}}(u)$ assigned to persona $c$, we compute a normalised content score $S_{\text{content}}(u, e, c) \in [0, 1]$:
+\subsection{Fail-Closed Rule-Based Safety and Feasibility Gate}
+Let $E_u^+ = E_u \cup \{\texttt{bodyweight}\}$ and $C_e^+ = C_e \setminus \{\texttt{none}\}$. Exercise $e$ enters $\mathcal{E}_{\text{elig}}(u)$ if and only if all four predicates hold:
 \begin{equation}
-    S_{\text{content}}(u, e, c) = w_g \phi_{\text{goal}}(u,e) + w_d \phi_{\text{diff}}(u,e) + w_p \phi_{\text{pers}}(c,e),
+\begin{aligned}
+    &\big(s_e = \texttt{reviewed} \wedge C_e \neq \emptyset\big) \;\wedge\; \big(Q_e \subseteq E_u^+\big) \\
+    &\wedge\; \big(C_e^+ \cap R_u = \emptyset\big) \;\wedge\; \big(\texttt{prefer\_not\_to\_say} \in R_u \Rightarrow C_e^+ = \emptyset\big).
+\end{aligned}
 \end{equation}
-with weights $w_g = 0.55$, $w_d = 0.35$, $w_p = 0.10$. Here $\phi_{\text{goal}}(u,e) = \mathbb{I}[g_u \in G_e]$; $\phi_{\text{diff}}(u,e)$ equals $1.0$ when $\text{idx}(d_e) = \text{idx}(\ell_u)$, $0.5$ when one level easier, $0.25$ when two levels easier, and $0.0$ when harder; and $\phi_{\text{pers}}(c,e) = 0.5\,\mathbb{I}[\hat{g}_c \in G_e] + 0.5\,\mathbb{I}[\hat{\ell}_c = d_e]$. When clustering is disabled ($c = \varnothing$), $w_p$ is omitted and remaining weights are renormalised.
+Every rejected exercise logs a machine-readable exclusion record (\texttt{NOT\_REVIEWED}, \texttt{SAFETY\_METADATA\_MISSING}, \texttt{EQUIPMENT\_UNAVAILABLE}, \texttt{CONTRAINDICATION\_CONFLICT}, or \texttt{UNCERTAIN\_RESTRICTION}). A post-ranking assertion check re-verifies all four predicates on final bandit lists and weekly schedules.
 
-\subsection{Contextual LinUCB Adaptation}
-To adapt online to unobserved individual preferences (such as preferred exercise modality), each pair $(u, e)$ is mapped to a context vector $x_{u,e} \in \mathbb{R}^{d}$ ($d=28$) comprising a bias term, one-hot encodings of $g_u$, $\ell_u$, $d_e$, and $t_e$, explicit goal/level match indicators, and a fixed-width one-hot cluster indicator. We maintain shared ridge-regression parameters $A \in \mathbb{R}^{d \times d}$ (initialised to $\lambda I_d$, $\lambda = 1.0$) and $b \in \mathbb{R}^{d}$ (initialised to $\mathbf{0}$). At decision step $t$, $\hat{\theta}_t = A_{t-1}^{-1} b_{t-1}$, and each eligible candidate $e \in \mathcal{E}_{\text{elig}}(u)$ is scored by combining its cold-start prior with the LinUCB upper confidence bound \cite{li2010contextual}:
+\subsection{Asymmetric Content-Based Cold-Start Prior}
+Eligible candidates $e \in \mathcal{E}_{\text{elig}}(u)$ receive a deterministic prior $S_{\text{content}}(u, e, c) \in [0, 1]$:
 \begin{equation}
-    U_t(u, e) = S_{\text{content}}(u, e, c) + \hat{\theta}_t^\top x_{u,e} + \alpha \sqrt{x_{u,e}^\top A_{t-1}^{-1} x_{u,e}},
+    S_{\text{content}}(u, e, c) = \frac{w_g\,\phi_{\text{goal}}(u,e) + w_d\,\phi_{\text{diff}}(u,e) + w_p\,\phi_{\text{pers}}(c,e)}{w_g + w_d + w_p},
 \end{equation}
-where $\alpha = 0.5$ controls exploration. Notice that at $t=0$ ($\hat{\theta}_0 = \mathbf{0}$), ordering relies smoothly on the content prior plus symmetric uncertainty, mitigating cold-start instability. Upon observing user feedback action $a_t \in \{\texttt{completion}, \texttt{like}, \texttt{skip}\}$ with configurable reward hypothesis $r_t \in \{+1.0, +0.5, -0.25\}$, parameters update in closed form:
+with $w_g = 0.55$, $w_d = 0.35$, $w_p = 0.10$. Here $\phi_{\text{goal}}(u,e) = \mathbb{I}[g_u \in G_e]$; $\phi_{\text{diff}}(u,e)$ scores $1.00$ for exact tier match ($\Delta = \text{idx}(d_e) - \text{idx}(\ell_u) = 0$), $0.50$ for one tier easier ($\Delta = -1$), $0.25$ for two tiers easier ($\Delta = -2$), and $0.00$ whenever $\Delta > 0$; and $\phi_{\text{pers}}(c,e) = 0.5\,\mathbb{I}[\hat{g}_c \in G_e] + 0.5\,\mathbb{I}[\hat{\ell}_c = d_e]$. When clustering is ablated ($c = \varnothing$), $w_p$ is dropped and remaining weights renormalise over $0.90$.
+
+\subsection{Shared-Parameter Contextual LinUCB Adaptation}
+Each pair $(u, e)$ with cluster $c \in \{0, \dots, 7\}$ maps to a fixed 28-dimensional vector $x_{u,e} = [1,\, \mathbf{1}_{g_u},\, \mathbf{1}_{\ell_u},\, \mathbf{1}_{d_e},\, \mathbf{1}_{t_e},\, \mathbb{I}[g_u \in G_e],\, \mathbb{I}[\Delta = 0],\, \mathbb{I}[\Delta > 0],\, \mathbf{1}_c]^\top \in \mathbb{R}^{28}$. With $A_0 = I_{28}$, $b_0 = \mathbf{0}$, and ridge solution $\hat{\theta}_t = A_{t-1}^{-1} b_{t-1}$, priority at round $t$ combines the cold-start prior with the LinUCB bonus \cite{li2010contextual}:
 \begin{equation}
-    A_t \leftarrow A_{t-1} + x_{u,e_t} x_{u,e_t}^\top, \qquad b_t \leftarrow b_{t-1} + r_t x_{u,e_t}.
+    U_t(u, e) = S_{\text{content}}(u, e, c) + \hat{\theta}_t^\top x_{u,e} + \alpha \sqrt{\max\!\big(0,\; x_{u,e}^\top A_{t-1}^{-1} x_{u,e}\big)}.
 \end{equation}
+User feedback $a_t \in \{\texttt{completion}, \texttt{like}, \texttt{skip}\}$ maps to reward hypothesis $r_t \in \{+1.00, +0.50, -0.25\}$ and updates $A_t = A_{t-1} + x_{u,e_t} x_{u,e_t}^\top$ and $b_t = b_{t-1} + r_t x_{u,e_t}$ in $O(d^2)$ operations.
 
-\subsection{Weekly Workout Split Planner and Explanations}
-Beyond single-session lists, an automated 7-day planner distributes $\mathcal{E}_{\text{elig}}(u)$ across $D \in [2, 6]$ user-selected active training days and $7-D$ active recovery days. Goal-specific split templates rotate focus themes (e.g., Upper Strength, Lower \& Core, Full-Body Conditioning, Mobility \& Balance) while applying repetition and consecutive-day muscle-overlap penalties so daily selections remain varied and recovery-aware. Each scheduled item receives level-calibrated volume guidelines and deterministic plain-language explanations traceable directly to profile alignment, safety clearance, cohort membership, and prior feedback logs.
+\subsection{Seven-Day Weekly Split Scheduler and Explanations}
+Given $D \in \{2,\dots,6\}$ active training days and target duration $M \in [15, 60]$ min, our scheduler spaces $D$ active sessions across Monday--Sunday alongside $7-D$ active recovery days. On active day $m$ with goal-specific split focus $(\mathcal{T}_{\text{day}}, \mathcal{M}_{\text{day}})$, prior-day indicator $I_{\text{prev}}(e)$, and weekly usage count $n_{\text{wk}}(e)$, adjusted utility is:
+\begin{equation}
+\begin{aligned}
+    W_m(e) &= U_t(u,e) + 0.25\,\mathbb{I}[t_e \in \mathcal{T}_{\text{day}}] + 0.20\,\mathbb{I}[M_e \cap \mathcal{M}_{\text{day}} \neq \emptyset] \\
+    &\quad - 0.35\,I_{\text{prev}}(e) - 0.18\,n_{\text{wk}}(e),
+\end{aligned}
+\end{equation}
+with a $+0.12$ greedy bonus for uncovered intra-day muscle groups, level-calibrated sets/reps prescriptions, and deterministic template explanations grounded strictly in verified attributes.
 
-\section{Experimental Setup}
-\subsection{Protocol, Baselines, and Ablations}
-To evaluate offline performance reproducibly while avoiding data leakage (PRD Section 8.5), we run repeated experiments across five independent seeds $\mathcal{S} = \{42, 101, 202, 303, 404\}$. For each seed $s \in \mathcal{S}$, K-means is fitted on a synthetic development split ($N_{\text{dev}} = 200$, seed $s$) and evaluated on a disjoint held-out test set ($N_{\text{test}} = 30$, seed $s + 1000$) over $T = 10$ sequential interaction rounds at cutoff $K=5$.
+\section{Experimental Protocol}
+To avoid trivial evaluation circularity between ground truth and $S_{\text{content}}$, held-out graded relevance $y(u, e) \in [0, 1]$ combines observable profile alignment ($0.70$ max) with an \textit{unobserved} user-specific modality preference $t^*(u) \in \mathcal{T}$ ($0.30$ max):
+\begin{equation}
+    y(u, e) = 0.45\,\mathbb{I}[g_u \in G_e] + \psi_{\text{diff}}(u, e) + 0.30\,\mathbb{I}[t_e = t^*(u)],
+\end{equation}
+where $\psi_{\text{diff}}$ awards $0.25$ for $\Delta = 0$ and $0.10$ for $|\Delta| = 1$. Exercises with $y(u,e) \ge 0.50$ count as binary relevant for Precision@5.
 
-To reduce evaluation circularity between synthetic ground truth and the content scorer, held-out graded relevance $y(u, e) \in [0, 1]$ combines observable goal alignment ($+0.45$) and difficulty calibration ($+0.25$ exact, $+0.10$ adjacent) with an \textit{unobserved} user-specific modality preference ($+0.30$ when $t_e$ matches user $u$'s latent preferred modality). Items with $y(u,e) \ge 0.50$ are treated as binary relevant for Precision@5. Simulated user feedback on the top-1 recommended item triggers \texttt{completion} ($+1.0$) if $y \ge 0.80$, \texttt{like} ($+0.5$) if $0.50 \le y < 0.80$, and \texttt{skip} ($-0.25$) otherwise.
+Across five seeds $\mathcal{S} = \{42, 101, 202, 303, 404\}$, K-means fits on $N_{\text{dev}} = 200$ profiles (seed $s$) and is evaluated on $N_{\text{test}} = 30$ disjoint profiles (seed $s + 1000$) over $T = 10$ rounds at cutoff $K = 5$. Simulated feedback on the top-1 item yields $+1.00$ ($y \ge 0.80$), $+0.50$ ($0.50 \le y < 0.80$), or $-0.25$ ($y < 0.50$). We compare \textit{Random}, \textit{Popularity}, \textit{No Adaptation}, \textit{No Clustering}, and \textit{Proposed Full Hybrid} ($\alpha = 0.50$ fixed a priori).
 
-We compare five policies operating strictly over $\mathcal{E}_{\text{elig}}(u)$:
-\begin{enumerate}
-    \item \textbf{Random Baseline:} Uniform random permutation of eligible exercises.
-    \item \textbf{Popularity Baseline:} Static ranking by catalogue breadth prior ($10|G_e| - |C_e|$).
-    \item \textbf{No Adaptation (Ablation 1):} Full clustering and content scoring ($S_{\text{content}}$), with LinUCB disabled.
-    \item \textbf{No Clustering (Ablation 2):} Content scoring without persona features ($c = \varnothing$) plus online LinUCB updates with zeroed cluster context.
-    \item \textbf{Proposed Full Hybrid:} K-means persona prior + content scoring + cluster-contextual LinUCB updates.
-\end{enumerate}
-
-\section{Results and Discussion}
-\subsection{Clustering and Persona Interpretability}
-Across the $N=500$ reference population, silhouette search over $K \in \{2, \dots, 8\}$ selected $K^* = 2$ with peak silhouette score $0.1246$ (followed closely by $K=7$ at $0.1226$), as illustrated in Fig.~\ref{fig:clustering}(a). The first two principal components capture $40.16\%$ of total variance ($\text{PC1} = 20.19\%$, $\text{PC2} = 19.97\%$; Fig.~\ref{fig:clustering}(b)), separating an \textit{Intermediate General Fitness Cohort} (mean age $22.6$, mean BMI $25.3$) from a \textit{Beginner Muscle Gain Cohort} (mean age $37.3$, mean BMI $23.1$). Modest absolute silhouette values are expected in mixed continuous--multi-hot profile spaces where attributes vary smoothly rather than forming isolated islands.
+\section{Experimental Results and Analysis}
+\subsection{Subgroup Safety Coverage and Persona Clustering}
+Auditing all $500 \times 32 = 16{,}000$ user--exercise pairs in the reference cohort logged $5{,}400$ \texttt{EQUIPMENT\_UNAVAILABLE} exclusions and $1{,}109$ \texttt{CONTRAINDICATION\_CONFLICT} exclusions. Every user retained between $7$ and $32$ eligible exercises (mean $19.73$, median $19.0$), yielding a \textbf{$0.0\%$ empty-result rate}.
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=\columnwidth]{figures/fig1_silhouette_pca.png}}
-\caption{Unsupervised persona discovery on simulated population ($N=500$): (a) Silhouette score across candidate $K \in \{2,\dots,8\}$; (b) 2D PCA projection of fitted cohorts.}
+\caption{Persona discovery ($N=500$): (a) mean silhouette score across $K \in \{2,\dots,8\}$; (b) 2D PCA cohort projection.}
 \label{fig:clustering}
 \end{figure}
 
-\subsection{Quantitative Comparison and Ablation Findings}
-Table~\ref{tab:results} reports mean $\pm$ standard deviation across all five seeds ($1{,}500$ total user--round interactions per method), while Fig.~\ref{fig:reward} and Fig.~\ref{fig:bars} depict 10-round cumulative reward trajectories and ranking metrics.
+As plotted in Fig.~\ref{fig:clustering}(a), silhouette width peaks at $K^* = 2$ ($0.1246$, secondary peak $0.1226$ at $K=7$). Top two principal components capture $40.16\%$ of variance ($\text{PC1} = 20.19\%$, $\text{PC2} = 19.97\%$; Fig.~\ref{fig:clustering}(b)), separating Cluster 0 (\textit{Intermediate General Fitness}, age $22.6$, BMI $25.3$) from Cluster 1 (\textit{Beginner Muscle Gain}, age $37.3$, BMI $23.1$).
+
+\subsection{Multi-Seed Quantitative Comparison and Ablations}
+Table~\ref{tab:results}, Fig.~\ref{fig:reward}, and Fig.~\ref{fig:bars} summarise the 5-seed benchmark ($1{,}500$ user--round steps per method).
 
 \begin{table}[htbp]
-\caption{Multi-Seed Benchmark Results ($5$ Seeds $\times$ $30$ Test Users, $10$ Rounds, Mean $\pm$ SD)}
+\caption{Multi-Seed Benchmark Comparison ($5$ Seeds $\times$ $30$ Users $\times$ $10$ Rounds)}
 \begin{center}
 \begin{tabular}{lcccc}
 \toprule
-\textbf{Method} & \textbf{Prec@5} & \textbf{NDCG@5} & \textbf{Viol.\ Rate} & \textbf{Cum.\ Reward} \\
+\textbf{Policy} & \textbf{Prec@5} & \textbf{NDCG@5} & \textbf{Viol.\ Rate} & \textbf{Cum.\ Reward} \\
 \midrule
 Random & $0.447 \pm 0.039$ & $0.564 \pm 0.021$ & $0.000 \pm 0.000$ & $1.22 \pm 0.30$ \\
 Popularity & $0.565 \pm 0.074$ & $0.658 \pm 0.041$ & $0.000 \pm 0.000$ & $2.02 \pm 0.65$ \\
-No Adaptation & $\mathbf{0.911 \pm 0.030}$ & $\mathbf{0.962 \pm 0.008}$ & $0.000 \pm 0.000$ & $5.80 \pm 0.39$ \\
-No Clustering & $0.882 \pm 0.023$ & $0.948 \pm 0.006$ & $0.000 \pm 0.000$ & $\mathbf{6.30 \pm 0.42}$ \\
+No Adapt. & $\mathbf{0.911 \pm 0.030}$ & $\mathbf{0.962 \pm 0.008}$ & $0.000 \pm 0.000$ & $5.80 \pm 0.39$ \\
+No Cluster. & $0.882 \pm 0.023$ & $0.948 \pm 0.006$ & $0.000 \pm 0.000$ & $\mathbf{6.30 \pm 0.42}$ \\
 \textbf{Full Hybrid} & $0.879 \pm 0.023$ & $0.943 \pm 0.005$ & $\mathbf{0.000 \pm 0.000}$ & $6.27 \pm 0.42$ \\
 \bottomrule
 \end{tabular}
@@ -173,41 +199,64 @@ No Clustering & $0.882 \pm 0.023$ & $0.948 \pm 0.006$ & $0.000 \pm 0.000$ & $\ma
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=\columnwidth]{figures/fig2_cumulative_reward.png}}
-\caption{Average cumulative reward across $10$ interaction rounds ($5$ seeds, shaded $\pm 1$ SD). Contextual LinUCB variants overtake static content scoring by learning unobserved user modality preferences.}
+\caption{Ten-round cumulative reward trajectories across five seeds ($\pm 1$ SD shaded bands).}
 \label{fig:reward}
 \end{figure}
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=\columnwidth]{figures/fig3_metrics_bar.png}}
-\caption{Precision@5 and NDCG@5 comparison across baselines and ablations.}
+\caption{Mean Precision@5 and NDCG@5 ($\pm 1$ SD) across baselines and ablations.}
 \label{fig:bars}
 \end{figure}
 
-Four key findings emerge from the experiments:
-\begin{enumerate}
-    \item \textit{Zero Safety Violations:} Every evaluated policy achieved a $0.000 \pm 0.000$ constraint-violation rate, confirming that decoupling hard safety and equipment gating from downstream bandit exploration prevents unsafe suggestions by construction, verified further by $30$ automated unit and integration tests.
-    \item \textit{Strong Cold-Start Advantage over Baselines:} Structured content and persona scoring more than doubles Precision@5 over Random ($0.879$ vs.\ $0.447$) and boosts NDCG@5 by $+43.3\%$ over Popularity ($0.943$ vs.\ $0.658$).
-    \item \textit{Value of Adaptive Learning (Exploration vs.\ Exploitation):} While static \textit{No Adaptation} achieves slightly higher list-wide Precision@5 ($0.911$ vs.\ $0.879$) because it never probes uncertain modalities, its top-1 choices fail whenever a user's unobserved modality taste differs from generic rankings, stalling at $5.80 \pm 0.39$ cumulative reward. In contrast, \textit{Full Hybrid} and \textit{No Clustering} use early UCB exploration to discover preferred modalities from skip/completion feedback, lifting 10-round cumulative reward by $+8.1\%$ to $6.27 \pm 0.42$ and $6.30 \pm 0.42$, respectively.
-    \item \textit{Role of Clustering:} In offline synthetic trials where latent modality preferences were generated independently of K-means clusters, \textit{Full Hybrid} ($6.27 \pm 0.42$) and \textit{No Clustering} ($6.30 \pm 0.42$) perform equivalently within one standard deviation. Clustering therefore serves primarily as an interpretability and cold-start cohort-contextualisation mechanism in the prototype rather than a standalone accuracy booster---an important distinction motivating real-world cohort validation.
-\end{enumerate}
+Every method recorded a $0.000$ violation rate across all $37{,}500$ recommended slots. Content-prioritised policies lift Precision@5 by $+96.6\%$ over Random and NDCG@5 by $+43.3\%$ over Popularity. While static \textit{No Adaptation} retains slightly higher list-wide Precision@5 ($0.911$ vs.\ $0.879$) because it never probes uncertain modalities, its cumulative reward plateaus linearly at $5.80 \pm 0.39$. Adaptive LinUCB variants use early UCB bonuses to discover $t^*(u)$, lifting 10-round reward by $+8.1\%$ to $6.27 \pm 0.42$ (\textit{Full Hybrid}) and $6.30 \pm 0.42$ (\textit{No Clustering}). Because $t^*(u)$ varies individually rather than by coarse $K=2$ clusters, \textit{Full Hybrid} and \textit{No Clustering} tie within one standard deviation, confirming that K-means primarily delivers cohort interpretability in synthetic cold start.
 
-\section{Responsible AI, Limitations, and Future Work}
-This system is an academic machine-learning demonstration and explicitly not a medical device or clinical rehabilitation tool. Hard contraindication tags enforce conservative allow-list exclusions (blocking unreviewed items or ambiguous \textit{prefer\_not\_to\_say} profiles from tagged movements), but heuristic body-area tags cannot capture clinical diagnosis, movement biomechanics, or acute pain thresholds. Furthermore, offline evaluation relies on synthetic user distributions and hypothesised reward weights ($+1.0, +0.5, -0.25$). Future work will conduct institutional-review-board (IRB) approved usability trials with certified strength and conditioning coaches and real human participants to calibrate reward sensitivity and measure longitudinal adherence.
+\subsection{Sensitivity to Exploration Coefficient $\alpha$}
+Table~\ref{tab:alpha} sweeps $\alpha \in \{0.10, 0.25, 0.50, 1.00, 1.50\}$ across the five seeds. Moderate exploration ($\alpha = 0.25$) eliminates the Precision@5 gap ($0.910 \pm 0.034$), raises NDCG@5 to $0.974 \pm 0.006$, and achieves peak cumulative reward of $6.49 \pm 0.36$ ($+11.9\%$ over static scoring), whereas $\alpha \ge 1.00$ over-explores within a 10-round horizon.
+
+\begin{table}[htbp]
+\caption{Sensitivity of Full Hybrid Policy to LinUCB Exploration $\alpha$}
+\begin{center}
+\begin{tabular}{cccc}
+\toprule
+$\boldsymbol{\alpha}$ & \textbf{Precision@5} & \textbf{NDCG@5} & \textbf{10-Round Cum.\ Reward} \\
+\midrule
+$0.10$ & $\mathbf{0.917 \pm 0.028}$ & $\mathbf{0.974 \pm 0.010}$ & $6.36 \pm 0.54$ \\
+$0.25$ & $0.910 \pm 0.034$ & $0.974 \pm 0.006$ & $\mathbf{6.49 \pm 0.36}$ \\
+$0.50$ & $0.879 \pm 0.023$ & $0.943 \pm 0.005$ & $6.27 \pm 0.42$ \\
+$1.00$ & $0.783 \pm 0.023$ & $0.858 \pm 0.008$ & $5.10 \pm 0.36$ \\
+$1.50$ & $0.717 \pm 0.026$ & $0.800 \pm 0.005$ & $4.36 \pm 0.29$ \\
+\bottomrule
+\end{tabular}
+\label{tab:alpha}
+\end{center}
+\end{table}
+
+\subsection{Single-User Qualitative Walkthrough}
+For intermediate user $u_{\text{case}}$ ($\text{age}=29$, $\text{bmi}=24.8$, $g=\texttt{strength}$, $E=\{\texttt{bodyweight, dumbbells, yoga\_mat}\}$, $R=\{\texttt{knee}\}$), Cluster 0 is assigned and the safety gate admits $16/32$ items---blocking $8$ knee-loading drills (\textit{squats, lunges, jumps, burpees}) via \texttt{CONTRAINDICATION\_CONFLICT} and $10$ apparatus-missing drills (including \textit{Dumbbell bench press} because \texttt{bench} $\notin E_u$) via \texttt{EQUIPMENT\_UNAVAILABLE}. Skipping \textit{Dumbbell shoulder press} ($-0.25$) and completing \textit{Dumbbell Romanian deadlift} ($+1.00$) immediately promotes posterior-chain and core movements, while the 4-day weekly scheduler constructs a knee-sparing Tuesday *Lower-Body \& Core* session using *Dead bug* ($3\times 40\text{ s}$), *Standing calf raise* ($4\times 6\text{--}8$), *Dumbbell Romanian deadlift* ($4\times 6\text{--}8$), and *Pike push-up* ($4\times 6\text{--}8$).
+
+\section{Engineering Lessons, Responsible AI, and Limitations}
+Automated testing with 30 \texttt{pytest} assertions caught an early RFC-4180 CSV comma-shifting bug in instruction text because our loader failed closed on unverified \texttt{review\_status} tokens. Three boundaries govern deployment: (1) the application is an educational prototype and not medical or physiotherapy advice; (2) zero PII is collected, BMI is treated solely as one scaled coordinate, and local JSON/JSONL logs reset with one click; and (3) synthetic preferences and reward hypotheses ($+1.0, +0.5, -0.25$) require future IRB-approved human usability validation.
 
 \section{Conclusion}
-We presented a safe, adaptive, and explainable hybrid exercise recommender and 7-day weekly workout planner built with K-means persona discovery, mandatory rule-based safety filtering, content-based cold-start scoring, and contextual LinUCB adaptation. Multi-seed benchmarks and 30 automated verification tests confirm zero constraint violations, transparent feature-grounded explanations, and measurable cumulative reward gains from online feedback learning within a lightweight, reproducible Streamlit application.
+Placing a fail-closed rule filter ahead of K-means persona clustering, asymmetric content scoring, contextual LinUCB adaptation, and automated seven-day split scheduling yields a zero-violation ($0.000$), explainable exercise recommender achieving $0.943\text{--}0.974$ NDCG@5 and an $8.1\%\text{--}11.9\%$ online cumulative reward gain in a lightweight Streamlit application.
 
-\begin{thebibliography}{10}
+\begin{thebibliography}{15}
+\bibitem{bull2020who} F. C. Bull et al., ``World Health Organization 2020 guidelines on physical activity and sedentary behaviour,'' \textit{Brit. J. Sports Med.}, vol. 54, no. 24, pp. 1451--1462, Dec. 2020.
 \bibitem{acsm2021} American College of Sports Medicine, \textit{ACSM's Guidelines for Exercise Testing and Prescription}, 11th ed. Philadelphia, PA, USA: Wolters Kluwer, 2021.
 \bibitem{ricci2015} F. Ricci, L. Rokach, and B. Shapira, ``Recommender systems: Introduction and challenges,'' in \textit{Recommender Systems Handbook}, 2nd ed. Boston, MA, USA: Springer, 2015, pp. 1--34.
-\bibitem{burke2002} R. Burke, ``Hybrid recommender systems: Survey and experiments,'' \textit{User Modeling and User-Adapted Interaction}, vol. 12, no. 4, pp. 331--370, Nov. 2002.
-\bibitem{zhang2020explainable} Y. Zhang and X. Chen, ``Explainable recommendation: A survey and new perspectives,'' \textit{Foundations and Trends in Information Retrieval}, vol. 14, no. 1, pp. 1--101, 2020.
+\bibitem{he2017ncf} X. He, L. Liao, H. Zhang, L. Nie, X. Hu, and T.-S. Chua, ``Neural collaborative filtering,'' in \textit{Proc. 26th Int. Conf. World Wide Web (WWW)}, Perth, Australia, 2017, pp. 173--182.
+\bibitem{burke2002} R. Burke, ``Hybrid recommender systems: Survey and experiments,'' \textit{User Model. User-Adapt. Interact.}, vol. 12, no. 4, pp. 331--370, Nov. 2002.
+\bibitem{zhang2020explainable} Y. Zhang and X. Chen, ``Explainable recommendation: A survey and new perspectives,'' \textit{Found. Trends Inf. Retr.}, vol. 14, no. 1, pp. 1--101, 2020.
 \bibitem{li2010contextual} L. Li, W. Chu, J. Langford, and R. E. Schapire, ``A contextual-bandit approach to personalized news article recommendation,'' in \textit{Proc. 19th Int. Conf. World Wide Web (WWW)}, Raleigh, NC, USA, 2010, pp. 661--670.
 \bibitem{schafer2017health} H. Sch\"{a}fer et al., ``Towards health (aware) recommender systems,'' in \textit{Proc. Int. Conf. Digital Health (DH)}, London, U.K., 2017, pp. 157--161.
-\bibitem{smyth2021fitness} B. Smyth, A. Lawlor, J. Berndsen, and C. Feely, ``Recommendations for marathon runners: On the application of recommender systems and machine learning to support recreational marathon runners,'' \textit{User Modeling and User-Adapted Interaction}, vol. 32, pp. 787--838, 2022.
-\bibitem{he2017ncf} X. He, L. Liao, H. Zhang, L. Nie, X. Hu, and T.-S. Chua, ``Neural collaborative filtering,'' in \textit{Proc. 26th Int. Conf. World Wide Web (WWW)}, Perth, Australia, 2017, pp. 173--182.
-\bibitem{rousseeuw1987silhouettes} P. J. Rousseeuw, ``Silhouettes: A graphical aid to the interpretation and validation of cluster analysis,'' \textit{Journal of Computational and Applied Mathematics}, vol. 20, pp. 53--65, Nov. 1987.
-\bibitem{amani2019safety} S. Amani, M. Alizadeh, and C. Thrampoulidis, ``Linear stochastic bandits under safety constraints,'' in \textit{Advances in Neural Information Processing Systems (NeurIPS)}, vol. 32, 2019, pp. 9256--9266.
+\bibitem{smyth2021fitness} B. Smyth, A. Lawlor, J. Berndsen, and C. Feely, ``Recommendations for marathon runners,'' \textit{User Model. User-Adapt. Interact.}, vol. 32, pp. 787--838, 2022.
+\bibitem{rousseeuw1987silhouettes} P. J. Rousseeuw, ``Silhouettes: A graphical aid to the interpretation and validation of cluster analysis,'' \textit{J. Comput. Appl. Math.}, vol. 20, pp. 53--65, Nov. 1987.
+\bibitem{pedregosa2011sklearn} F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,'' \textit{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, Oct. 2011.
+\bibitem{auer2002finite} P. Auer, N. Cesa-Bianchi, and P. Fischer, ``Finite-time analysis of the multiarmed bandit problem,'' \textit{Mach. Learn.}, vol. 47, no. 2--3, pp. 235--256, May 2002.
+\bibitem{lattimore2020bandit} T. Lattimore and C. Szepesv\'{a}ri, \textit{Bandit Algorithms}. Cambridge, U.K.: Cambridge Univ. Press, 2020.
+\bibitem{chu2011contextual} W. Chu, L. Li, L. Reyzin, and R. Schapire, ``Contextual bandits with linear payoff functions,'' in \textit{Proc. 14th Int. Conf. Artif. Intell. Statist. (AISTATS)}, 2011, pp. 208--214.
+\bibitem{amani2019safety} S. Amani, M. Alizadeh, and C. Thrampoulidis, ``Linear stochastic bandits under safety constraints,'' in \textit{Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol. 32, 2019, pp. 9256--9266.
 \end{thebibliography}
 
 \end{document}
